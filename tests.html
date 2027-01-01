@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Running tests</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 16px; color: #1c2430; background: #fff; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 28px 0 8px; }
+  #total { font-size: 17px; font-weight: 600; margin: 0 0 8px; }
+  .pass { color: #176b3a; }
+  .fail { color: #b3261e; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 10px 6px 0; border-bottom: 1px solid #e3e7ec; }
+  th { font-weight: 600; color: #566273; }
+  td:first-child { width: 60px; font-weight: 600; }
+  td:nth-child(2) { width: 34%; }
+  code { font: 13px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>CIN and LLPIN parser tests</h1>
+<p id="total">Running...</p>
+<p>Open this file in a browser to run every check. Failures also show what was expected.</p>
+<div id="results"></div>
+
+<script src="js/codes.js"></script>
+<script src="js/parser.js"></script>
+<script>
+'use strict';
+
+/*
+ * Each test: [name, pasted text, expected rows, expected summary (optional)]
+ *
+ * An expected row lists only what the test cares about:
+ *   kind, value, valid, line, suggestion, duplicateOf
+ *   fields   exact list of fields with errors, in order
+ *   says     text that must appear in the error messages
+ *   notes    text that must appear in the notes; [] means no notes at all
+ *   at       [start, end] of the last error
+ *   details  decoded parts to compare
+ *   parts    the value split into its parts, as text
+ *
+ * Numbers with a company name are real, taken from public directories.
+ * PANs, GSTINs and DINs are made up.
+ */
+const ok = (value, more) => ({ kind: 'CIN', value, valid: true, fields: [], ...more });
+const okLlp = (value, more) => ({ kind: 'LLPIN', value, valid: true, fields: [], ...more });
+const bad = (fields, more) => ({ kind: 'CIN', valid: false, fields, ...more });
+const badLlp = (fields, more) => ({ kind: 'LLPIN', valid: false, fields, ...more });
+const other = (kind, says) => ({ kind, valid: false, fields: ['kind'], says: [says] });
+
+const GOOD = 'U72200TZ2017PTC029410'; // Iotics Technology Private Limited
+const ADDED = 'The missing hyphen was added.';
+const REMOVED = 'Spaces or punctuation inside the number were removed.';
+
+const GROUPS = {
+  'Valid CINs: decoding': [
+    ['Unlisted private company, every part decoded', GOOD, [ok(GOOD, { line: 1, notes: [], details: {
+      entity: 'Company', listing: 'Unlisted', industryCode: '72200', stateCode: 'TZ', state: 'Tamil Nadu',
+      year: 2017, typeCode: 'PTC', type: 'Private limited company', registrationNumber: '029410' } })]],
+    ['Listed public company (Cineline India)', 'L92142MH2002PLC135964', [ok('L92142MH2002PLC135964', { notes: [], details: { listing: 'Listed', state: 'Maharashtra', type: 'Public limited company', year: 2002 } })]],
+    ['OPC: one person company', 'U10300AR2024OPC014079', [ok('U10300AR2024OPC014079', { details: { type: 'One person company', state: 'Arunachal Pradesh' } })]],
+    ['NPL: not-for-profit', 'U74999TZ2022NPL039635', [ok('U74999TZ2022NPL039635', { details: { type: 'Not-for-profit company (Section 8)' } })]],
+    ['GOI: central government company', 'U92490LD2018GOI024313', [ok('U92490LD2018GOI024313', { details: { type: 'Central government company', state: 'Lakshadweep' } })]],
+    ['SGC: state government company', 'U60231TZ1972SGC003001', [ok('U60231TZ1972SGC003001', { details: { type: 'State government company' } })]],
+    ['FTC: private subsidiary of a foreign company', 'U78300MP2025FTC074499', [ok('U78300MP2025FTC074499', { details: { type: 'Private company, subsidiary of a foreign company' } })]],
+    ['FLC: valid, with a note that guides disagree (Toyota Financial Services India)', 'U74900KA2011FLC058752', [ok('U74900KA2011FLC058752', { notes: ['Guides disagree'], details: { type: 'Public limited company (FLC)' } })]],
+    ['GAP: public, limited by guarantee', 'U65999TZ1991GAP003327', [ok('U65999TZ1991GAP003327', { details: { type: 'Public company limited by guarantee' } })]],
+    ['GAT: private, limited by guarantee (Aga Khan Health Services India)', 'U85110MH1986GAT039147', [ok('U85110MH1986GAT039147', { details: { type: 'Private company limited by guarantee' } })]],
+    ['ULL: public, unlimited (Ranbaxy Holding Company)', 'U74899DL1982ULL013729', [ok('U74899DL1982ULL013729', { details: { type: 'Public company with unlimited liability' } })]],
+    ['ULT: private, unlimited', 'U22203MH2007ULT171867', [ok('U22203MH2007ULT171867', { details: { type: 'Private company with unlimited liability' } })]]
+  ],
+
+  'State and ROC': [
+    ['Code names one ROC: TZ is Coimbatore', GOOD, [ok(GOOD, { details: { roc: { offices: ['Coimbatore'], certain: true, text: 'Coimbatore' } } })]],
+    ['DC (2026): Delhi-II', 'U47594DC2026PTC472736', [ok('U47594DC2026PTC472736', { details: { state: 'Delhi', roc: { offices: ['Delhi-II'], certain: true, text: 'Delhi-II' } } })]],
+    ['UW (2026): Uttar Pradesh-II', 'U46524UW2026PTC249525', [ok('U46524UW2026PTC249525', { details: { state: 'Uttar Pradesh', roc: { offices: ['Uttar Pradesh-II (Noida)'], certain: true, text: 'Uttar Pradesh-II (Noida)' } } })]],
+    ['MR (2026): Mumbai-II', 'U55101MR2026PTC474700', [ok('U55101MR2026PTC474700', { details: { state: 'Maharashtra', roc: { offices: ['Mumbai-II'], certain: true, text: 'Mumbai-II' } } })]],
+    ['ME (2026): Nagpur', 'U62013ME2026PTC475214', [ok('U62013ME2026PTC475214', { details: { state: 'Maharashtra', roc: { offices: ['Nagpur'], certain: true, text: 'Nagpur' } } })]],
+    ['WR (2026): Kolkata-II', 'U20232WR2026PTC292486', [ok('U20232WR2026PTC292486', { details: { state: 'West Bengal', roc: { offices: ['Kolkata-II'], certain: true, text: 'Kolkata-II' } } })]],
+    ['DL: split state, so the ROC is not guessed', 'U74899DL1982ULL013729', [ok('U74899DL1982ULL013729', { details: { state: 'Delhi', roc: { offices: ['Delhi-I', 'Delhi-II'], certain: false, text: 'Delhi-I or Delhi-II (depends on district)' } } })]],
+    ['SK: ROC not confirmed, and says so', 'U74140SK1999PTC013301', [ok('U74140SK1999PTC013301', { details: { state: 'Sikkim', roc: { offices: ['Kolkata-I'], certain: false, text: 'Kolkata-I (confirm on MCA)' } } })]],
+    ['Old and new codes: Telangana TG and TS', 'U15209TG1974ULL001686\nU66190TS2023PTC177164', [ok('U15209TG1974ULL001686', { details: { state: 'Telangana' } }), ok('U66190TS2023PTC177164', { details: { state: 'Telangana' } })]],
+    ['Old and new codes: Odisha OR and OD', 'U45201OR2010PTC011751\nU56210OD2023PTC041908', [ok('U45201OR2010PTC011751', { details: { state: 'Odisha' } }), ok('U56210OD2023PTC041908', { details: { state: 'Odisha' } })]],
+    ['Old and new codes: Uttarakhand UR and UT', 'U72200UR2016PTC007352\nU62099UT2023PTC015423', [ok('U72200UR2016PTC007352', { details: { state: 'Uttarakhand' } }), ok('U62099UT2023PTC015423', { details: { state: 'Uttarakhand' } })]],
+    ['State newer than the company is not flagged (CT, 1988)', 'U85110CT1988PTC004831', [ok('U85110CT1988PTC004831', { notes: [], details: { state: 'Chhattisgarh', year: 1988 } })]]
+  ],
+
+  'Year limits': [
+    ['1849 is too early', 'U72200TZ1849PTC029410', [bad(['year'], { says: ['1849', '1850'], at: [9, 12] })]],
+    ['1850 is accepted, with a soft note', 'U72200TZ1850PTC029410', [ok('U72200TZ1850PTC029410', { notes: ['before 1857'] })]],
+    ['1856 still gets the note', 'U72200TZ1856PTC029410', [ok('U72200TZ1856PTC029410', { notes: ['before 1857'] })]],
+    ['1857 has no note', 'U72200TZ1857PTC029410', [ok('U72200TZ1857PTC029410', { notes: [] })]],
+    ['2027 is accepted', 'U72200TZ2027PTC029410', [ok('U72200TZ2027PTC029410', { notes: [] })]],
+    ['A far future year is not', 'U72200TZ9999PTC029410', [bad(['year'], { says: ['in the future'] })]]
+  ],
+
+  'Invalid CINs: every error is returned': [
+    ['Five wrong parts give five errors', 'X72200XX1849PVT000000', [bad(['listing', 'state', 'year', 'type', 'registration'], { says: ['"X" is not a listing letter', '"XX" is not a known state', 'too early', 'uses PTC', 'all zeros'] })]],
+    ['Wrong length and other errors together', 'X7220ATZ2099PTX02941', [bad(['length', 'listing', 'industry', 'year', 'type', 'registration'], { says: ['20 characters, needs 21', 'Character 6 is the letter A', 'in the future', '"PTX"', 'has 5 digits, needs 6'] })]],
+    ['Four mistyped characters, four errors, one suggestion', 'U7220OTZ20I7PTCO2941O', [bad(['industry', 'year', 'registration', 'registration'], { suggestion: GOOD })]],
+    ['Good parts of a bad CIN are still decoded', 'U72200XZ2017PTC029410', [bad(['state'], { at: [7, 8], details: { state: null, roc: null, year: 2017, type: 'Private limited company', listing: 'Unlisted' } })]],
+    ['Common wrong state codes get a hint', 'U72200UK2017PTC029410\nU72200CG2017PTC029410\nU72200LA2021PTC029410', [bad(['state'], { says: ['UT'] }), bad(['state'], { says: ['CT'] }), bad(['state'], { says: ['LH'] })]],
+    ['LLP as a company type gets a hint', 'U72200TZ2017LLP029410', [bad(['type'], { says: ['LLPIN'] })]],
+    ['Letter O for zero: pinpointed, suggested, not applied', 'U72200TZ2O17PTC029410', [bad(['year'], { value: 'U72200TZ2O17PTC029410', at: [10, 10], says: ['Did you mean the digit 0?'], suggestion: GOOD })]]
+  ],
+
+  'Invalid CINs: wrong length is traced to the right part': [
+    ['Listing letter missing', '72200TZ2017PTC029410', [bad(['length', 'listing'], { says: ['L (listed) or U (unlisted)'], suggestion: null })]],
+    ['Industry code one short', 'U7220TZ2017PTC029410', [bad(['length', 'industry'], { says: ['has 4 digits, needs 5'] })]],
+    ['State code one short', 'U72200T2017PTC029410', [bad(['length', 'state'], { says: ['has 1 letter, needs 2'] })]],
+    ['State code missing', 'U722002017PTC029410', [bad(['length', 'state'], { says: ['State code is missing'] })]],
+    ['Year one short', 'U72200TZ217PTC029410', [bad(['length', 'year'], { says: ['has 3 digits, needs 4'], at: [9, 11] })]],
+    ['Company type one short', 'U72200TZ2017PT029410', [bad(['length', 'type'], { says: ['has 2 letters, needs 3'] })]],
+    ['Registration number one short', 'U72200TZ2017PTC02941', [bad(['length', 'registration'], { says: ['1 too few', 'has 5 digits, needs 6'], at: [16, 20] })]],
+    ['Registration number one too long', 'U72200TZ2017PTC0294101', [bad(['length', 'registration'], { says: ['1 too many', 'has 7 digits, needs 6'] })]],
+    ['Cut off half-way', 'U72200TZ2017', [bad(['length', 'type', 'registration'], { says: ['9 too few'] })]]
+  ],
+
+  'Soft notes': [
+    ['Listed but private: valid, worth checking', 'L72200TZ2017PTC029410', [ok('L72200TZ2017PTC029410', { notes: ['private company type'] })]],
+    ['Listed and public: no note', 'L72200TZ2017PLC029410', [ok('L72200TZ2017PLC029410', { notes: [] })]]
+  ],
+
+  'LLPINs': [
+    ['Standard form, and no state, year or listing invented', 'AAB-9032', [okLlp('AAB-9032', { notes: [], details: { entity: 'LLP', listing: null, state: null, roc: null, year: null, type: null } })]],
+    ['Recent series', 'ACY-2423', [okLlp('ACY-2423')]],
+    ['No hyphen: fixed, valid, with a note', 'AAA1234', [okLlp('AAA-1234', { notes: [ADDED] })]],
+    ['Lowercase, no hyphen', 'aaa1234', [okLlp('AAA-1234', { notes: [ADDED] })]],
+    ['Space for a hyphen', 'AAA 1234', [okLlp('AAA-1234', { notes: [ADDED] })]],
+    ['Long dash with spaces', 'AAB \u2013 9032', [okLlp('AAB-9032', { notes: [] })]],
+    ['One digit short', 'AAB-932', [badLlp(['digits'], { says: ['has 3 digits, needs 4'], at: [5, 7] })]],
+    ['One digit too many', 'AAB-90322', [badLlp(['digits'], { says: ['has 5 digits, needs 4'] })]],
+    ['One letter short', 'AB-9032', [badLlp(['letters'], { says: ['has 2 letters, needs 3'] })]],
+    ['Two problems, two errors', 'AB-903', [badLlp(['letters', 'digits'])]],
+    ['Letter O for zero', 'AAB-9O32', [badLlp(['digits'], { at: [6, 6], suggestion: 'AAB-9032' })]],
+    ['Letter O for zero and no hyphen', 'AAB9O32', [badLlp(['digits'], { value: 'AAB-9O32', suggestion: 'AAB-9032' })]]
+  ],
+
+  'Messy pastes': [
+    ['"CIN:" in its usual forms', ['CIN:' + GOOD, 'CIN: ' + GOOD, 'cin no. ' + GOOD, 'CIN - ' + GOOD, 'CIN' + GOOD].join('\n'), [ok(GOOD), ok(GOOD), ok(GOOD), ok(GOOD), ok(GOOD)]],
+    ['"LLPIN:" prefix, with and without the hyphen', 'LLPIN: AAB-9032\nLLPIN: ABZ7245\nLLPIN: AAJ 8582 Gangtok', [okLlp('AAB-9032'), okLlp('ABZ-7245', { notes: [ADDED] }), okLlp('AAJ-8582')]],
+    ['"CIN:" before a broken number still gives its errors', 'CIN: U72200', [bad(['length', 'state', 'year', 'type', 'registration'])]],
+    ['Lowercase', GOOD.toLowerCase(), [ok(GOOD, { notes: [] })]],
+    ['Excel row: name, CIN, PAN, GSTIN, date', 'Iotics Technology Private Limited\t' + GOOD + '\tABCDE1234F\t22ABCDE1234F1Z5\tActive\t30-08-2017', [ok(GOOD, { notes: [] })]],
+    ['Excel row: LLP name with a year, PAN, LLPIN, month', 'Sharma LLP 2019\tABCDE1234F\tAAB-9032\tAPR-2024', [okLlp('AAB-9032')]],
+    ['Excel row: LLPIN without its hyphen', 'Sharma and Co LLP\tAAB9032\tISO9001', [okLlp('AAB-9032', { notes: [ADDED] })]],
+    ['Excel row with a broken CIN', 'Acme Private Limited\tU72200TZ2O17PTC029410\tABCDE1234F', [bad(['year'], { suggestion: GOOD })]],
+    ['Quoted CSV with a comma in the name', '"Acme, Inc","' + GOOD + '"', [ok(GOOD)]],
+    ['Client code next to a CIN is not taken for an LLPIN', 'ABC1234\t' + GOOD, [ok(GOOD)]],
+    ['Name before the CIN, separated by spaces', 'Iotics Technology Private Limited ' + GOOD, [ok(GOOD)]],
+    ['Words starting with CIN are not a prefix (Cineline India)', 'CINELINE INDIA LIMITED L92142MH2002PLC135964', [ok('L92142MH2002PLC135964')]],
+    ['Spaces between the parts', 'U 72200 TZ 2017 PTC 029410', [ok(GOOD, { notes: [REMOVED] })]],
+    ['Hyphens between the parts', 'U-72200-TZ-2017-PTC-029410', [ok(GOOD, { notes: [REMOVED] })]],
+    ['Short CIN then a stray digit is NOT joined into a valid one', 'U72200TZ2017PTC02941 7', [bad(['length', 'registration'], { value: 'U72200TZ2017PTC02941' })]],
+    ['Several numbers on one line', GOOD + ', L92142MH2002PLC135964; AAB-9032', [ok(GOOD), ok('L92142MH2002PLC135964'), okLlp('AAB-9032')]],
+    ['Good and bad numbers on one line are both reported', GOOD + '\tAAB-932', [ok(GOOD), badLlp(['digits'])]],
+    ['Two CINs stuck together', GOOD + 'L92142MH2002PLC135964', [ok(GOOD), ok('L92142MH2002PLC135964')]],
+    ['Numbered list', '1. ' + GOOD + '\n2) AAB-9032', [ok(GOOD, { line: 1 }), okLlp('AAB-9032', { line: 2 })]],
+    ['Invisible characters, non-breaking spaces, full-width letters', '\uFEFF\u00A0U72200TZ2017\u200BPTC029410\u00A0\n\uFF35\uFF17\uFF12\uFF12\uFF10\uFF10TZ2017PTC029410', [ok(GOOD, { notes: [] }), ok(GOOD)]],
+    ['Blank lines skipped, original line numbers kept', '\r\n' + GOOD + '\r\n\r\n   \r\nAAB-9032\r\n', [ok(GOOD, { line: 2 }), okLlp('AAB-9032', { line: 5 })], { total: 2 }],
+    ['Spreadsheet heading row skipped', 'Company Name\tCIN\tStatus\nIotics\t' + GOOD + '\tActive', [ok(GOOD, { line: 2 })], { total: 1, headersSkipped: 1 }],
+    ['Empty paste', '', [], { total: 0, valid: 0, invalid: 0 }]
+  ],
+
+  'Splitting and counting, for the results page': [
+    ['A valid CIN splits into six parts', GOOD, [ok(GOOD, { parts: ['U', '72200', 'TZ', '2017', 'PTC', '029410'] })]],
+    ['A short CIN splits at the right places', 'U7220TZ2017PTC029410', [bad(['length', 'industry'], { parts: ['U', '7220', 'TZ', '2017', 'PTC', '029410'] })]],
+    ['A missing part is an empty part', 'U722002017PTC029410', [bad(['length', 'state'], { parts: ['U', '72200', '', '2017', 'PTC', '029410'] })]],
+    ['An LLPIN splits into letters and digits', 'AAB9032', [okLlp('AAB-9032', { parts: ['AAB', '9032'] })]],
+    ['A PAN has no parts', 'ABCDE1234F', [{ kind: 'PAN', parts: [] }]],
+    ['Counts include invalid companies and LLPs', GOOD + '\nU72200TZ2017PTC02941\nAAB-9032\nAAB-932\nABCDE1234F\nAAB-9032', [ok(GOOD), bad(['length', 'registration']), okLlp('AAB-9032'), badLlp(['digits']), other('PAN', 'PAN'), okLlp('AAB-9032')],
+      { total: 6, valid: 3, invalid: 3, companies: 2, llps: 3, duplicates: 1 }]
+  ],
+
+  'Duplicates': [
+    ['Same number in different forms points to the first', GOOD + '\nAAB-9032\n' + GOOD.toLowerCase() + '\nCIN: ' + GOOD + '\naab9032', [
+      ok(GOOD, { duplicateOf: null }), okLlp('AAB-9032', { duplicateOf: null }),
+      ok(GOOD, { duplicateOf: 1, notes: ['Same as line 1.'] }), ok(GOOD, { duplicateOf: 1 }), okLlp('AAB-9032', { duplicateOf: 2 })
+    ], { total: 5, valid: 5, duplicates: 3 }],
+    ['Twice on one line', GOOD + ' / ' + GOOD, [ok(GOOD, { duplicateOf: null }), ok(GOOD, { duplicateOf: 1, notes: ['Repeated on this line.'] })]],
+    ['Repeated bad numbers are marked too', 'AAB-932\nAAB-932', [badLlp(['digits'], { duplicateOf: null }), badLlp(['digits'], { duplicateOf: 1 })]]
+  ],
+
+  'Wrong kind of number': [
+    ['PAN', 'ABCDE1234F', [other('PAN', 'looks like a PAN')]],
+    ['GSTIN', '22ABCDE1234F1Z5', [other('GSTIN', 'looks like a GSTIN')]],
+    ['DIN', '00012345', [other('DIN', 'looks like a DIN')]],
+    ['PAN under a "CIN:" prefix', 'CIN: ABCDE1234F', [other('PAN', 'looks like a PAN')]],
+    ['PAN in lowercase, next to a name', 'Ramesh Traders\tabcde1234f', [other('PAN', 'looks like a PAN')]],
+    ['Company name only', 'Tata Steel Limited', [other('UNKNOWN', 'No CIN or LLPIN found')]],
+    ['Phone number, ISIN and a date', '9876543210\nINE002A01018\nAPR-2024', [other('UNKNOWN', 'No CIN'), other('UNKNOWN', 'No CIN'), other('UNKNOWN', 'No CIN')]],
+    ['HTML is kept as plain text', '<img src=x onerror=alert(1)>', [{ kind: 'UNKNOWN', valid: false, value: '<img src=x onerror=alert(1)>' }]]
+  ]
+};
+
+// Checks that do not fit the table format. Each returns '' or what went wrong.
+const SWEEPS = [
+  ['Every state code works with every company type', () => {
+    for (const s of Object.keys(CinCodes.STATES)) for (const t of Object.keys(CinCodes.TYPES)) {
+      const cin = 'U72200' + s + '2017' + t + '029410';
+      const row = CinParser.parseBulk(cin).rows[0];
+      if (!row.valid || row.details.stateCode !== s || row.details.typeCode !== t) return cin + ' was not accepted';
+    }
+    return '';
+  }],
+  ['Every other two-letter state code is rejected', () => {
+    const AZ = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    for (const a of AZ) for (const b of AZ) {
+      if (a + b in CinCodes.STATES) continue;
+      const row = CinParser.parseBulk('U72200' + a + b + '2017PTC029410').rows[0];
+      if (row.valid || row.errors.length !== 1 || row.errors[0].field !== 'state') return a + b + ' was not rejected cleanly';
+    }
+    return '';
+  }],
+  ['A wrong character at any of the 21 positions is pinpointed', () => {
+    for (let i = 0; i < GOOD.length; i++) {
+      const wrong = /\d/.test(GOOD[i]) ? 'X' : '9';
+      const row = CinParser.parseBulk(GOOD.slice(0, i) + wrong + GOOD.slice(i + 1)).rows[0];
+      if (row.kind !== 'CIN' || row.valid || row.errors.length !== 1 || row.errors[0].start !== i + 1) return 'position ' + (i + 1) + ': ' + JSON.stringify(row.errors);
+    }
+    return '';
+  }],
+  ['Deleting any one character is always caught', () => {
+    for (let i = 0; i < GOOD.length; i++) {
+      const row = CinParser.parseBulk(GOOD.slice(0, i) + GOOD.slice(i + 1)).rows[0];
+      if (row.kind !== 'CIN' || row.valid || row.errors[0].field !== 'length' || row.errors.length < 2) return 'position ' + (i + 1) + ' slipped through';
+    }
+    return '';
+  }],
+  ['The latest accepted year moves forward with the calendar', () => {
+    if (CinParser.YEAR_MAX < 2027) return 'latest year is ' + CinParser.YEAR_MAX;
+    const cin = 'U72200TZ2031PTC029410';
+    if (!CinParser.parseBulk(cin, { yearMax: 2031 }).rows[0].valid) return '2031 rejected in 2031';
+    if (CinParser.parseBulk(cin, { yearMax: 2030 }).rows[0].valid) return '2031 accepted in 2030';
+    return '';
+  }],
+  ['5,000 mixed lines in under 2 seconds', () => {
+    const lines = [];
+    for (let i = 0; i < 1250; i++) {
+      const n = String(100000 + i);
+      lines.push('U72200TZ2017PTC' + n, 'Acme ' + i + ' Ltd\tU72200TZ2O17PTC' + n + '\tABCDE1234F', 'AAB' + n.slice(2), 'No number on this line');
+    }
+    const start = performance.now();
+    const summary = CinParser.parseBulk(lines.join('\n')).summary;
+    const ms = Math.round(performance.now() - start);
+    if (summary.total !== 5000 || summary.valid !== 2500) return JSON.stringify(summary);
+    return ms < 2000 ? '' : 'took ' + ms + ' ms';
+  }]
+];
+
+// ---------- Runner ----------
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function compareRow(got, want) {
+  const wrong = [];
+  const expect = (label, actual, expected) => { if (!same(actual, expected)) wrong.push(label + ': got ' + JSON.stringify(actual) + ', expected ' + JSON.stringify(expected)); };
+  for (const key of ['kind', 'value', 'valid', 'line', 'suggestion', 'duplicateOf']) if (key in want) expect(key, got[key], want[key]);
+  if (want.fields) expect('errors in', got.errors.map(e => e.field), want.fields);
+  const messages = got.errors.map(e => e.message).join(' ');
+  for (const text of want.says || []) if (!messages.includes(text)) wrong.push('no error says "' + text + '". Got: ' + messages);
+  if (want.notes) {
+    if (!want.notes.length) expect('notes', got.notes, []);
+    for (const text of want.notes) if (!got.notes.join(' ').includes(text)) wrong.push('no note says "' + text + '". Got: ' + got.notes.join(' '));
+  }
+  if (want.at) { const last = got.errors[got.errors.length - 1] || {}; expect('position', [last.start, last.end], want.at); }
+  if (want.parts) expect('parts', got.parts.map(p => p.text), want.parts);
+  for (const key in want.details || {}) expect(key, got.details && got.details[key], want.details[key]);
+  return wrong;
+}
+
+function describe(rows) {
+  return rows.map(r => (r.valid ? 'Valid ' : 'Invalid ') + r.kind + ' ' + r.value +
+    r.errors.map(e => '\n  ' + e.message).join('') + r.notes.map(n => '\n  Note: ' + n).join('') +
+    (r.suggestion ? '\n  Suggests ' + r.suggestion : '')).join('\n') || 'No rows';
+}
+
+function runCase([, input, wantRows, wantSummary]) {
+  const result = CinParser.parseBulk(input);
+  const wrong = [];
+  if (result.rows.length !== wantRows.length) wrong.push('got ' + result.rows.length + ' rows, expected ' + wantRows.length);
+  else result.rows.forEach((row, i) => wrong.push(...compareRow(row, wantRows[i]).map(w => (wantRows.length > 1 ? 'row ' + (i + 1) + ' ' : '') + w)));
+  for (const key in wantSummary || {}) if (result.summary[key] !== wantSummary[key]) wrong.push('summary ' + key + ': got ' + result.summary[key] + ', expected ' + wantSummary[key]);
+  return { wrong, output: describe(result.rows) };
+}
+
+function guarded(run) {
+  try { return run(); } catch (e) { return { wrong: ['threw ' + e.message], output: '' }; }
+}
+
+const totals = { passed: 0, failed: 0 };
+const el = (tag, text, className) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (className) n.className = className; return n; };
+
+function addGroup(title, results) {
+  const failed = results.filter(r => r.wrong.length).length;
+  totals.failed += failed;
+  totals.passed += results.length - failed;
+  const table = el('table');
+  const head = table.createTHead().insertRow();
+  ['', 'Test', 'What the parser returned'].forEach(h => head.append(el('th', h)));
+  const body = table.createTBody();
+  for (const r of results) {
+    const tr = body.insertRow();
+    tr.append(el('td', r.wrong.length ? 'Fail' : 'Pass', r.wrong.length ? 'fail' : 'pass'));
+    tr.append(el('td', r.name));
+    const cell = el('td');
+    cell.append(el('code', r.output));
+    if (r.wrong.length) cell.append(el('div', r.wrong.join('\n'), 'fail'));
+    tr.append(cell);
+  }
+  const scroll = el('div', null, 'scroll');
+  scroll.append(table);
+  document.getElementById('results').append(el('h2', title + ' (' + (results.length - failed) + ' of ' + results.length + ')'), scroll);
+}
+
+const total = document.getElementById('total');
+if (typeof CinParser === 'undefined') {
+  // Some preview panes load this page without its script files.
+  total.textContent = 'Tests did not run: js/codes.js and js/parser.js were not loaded. Open this file from its folder in Chrome, Edge, Firefox or Safari.';
+  total.className = 'fail';
+} else {
+  for (const title in GROUPS) addGroup(title, GROUPS[title].map(test => ({ name: test[0], ...guarded(() => runCase(test)) })));
+  addGroup('Sweeps', SWEEPS.map(([name, run]) => ({
+    name, ...guarded(() => { const problem = run(); return { wrong: problem ? [problem] : [], output: problem ? '' : 'As expected' }; })
+  })));
+  total.textContent = totals.failed ? totals.failed + ' failed, ' + totals.passed + ' passed' : 'All ' + totals.passed + ' tests passed';
+  total.className = totals.failed ? 'fail' : 'pass';
+}
+document.title = total.textContent;
+</script>
+</body>
+</html>
